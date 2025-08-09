@@ -5,14 +5,14 @@ using UnityEngine;
 public class ReferenceLoader
 {
     private readonly VQManager _vqManager;
-    private readonly Dictionary<int, int[]> _refByHash = new();
+    private readonly Dictionary<int, int[][]> _refByHash = new();
 
     public ReferenceLoader(VQManager vqManager)
     {
         _vqManager = vqManager;
     }
 
-    public async Task<int[]> LoadByHash(AudioClip refAudio, bool useCache)
+    public async Task<int[][]> LoadByHash(AudioClip refAudio, bool useCache)
     {
         var audioId = refAudio.GetInstanceID();
 

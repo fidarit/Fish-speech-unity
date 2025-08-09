@@ -6,11 +6,12 @@ using System.Threading.Tasks;
 using Unity.InferenceEngine;
 using UnityEngine;
 using UnityEngine.Networking;
+using DeviceType = Unity.InferenceEngine.DeviceType;
 
 public class FishSpeech : IDisposable
 {
     public const int CodebooksNum = 8;
-    public const int MaxSeqLen = 2048;
+    public const int MaxSeqLen = 1024 * 8;
 
     private readonly string _checkpointPath = Path.Combine(Application.persistentDataPath, "checkpoints", "fish-speech-1.5");
     private readonly bool _streaming;
@@ -19,9 +20,9 @@ public class FishSpeech : IDisposable
     private readonly ReferenceLoader _referenceLoader;
     private readonly Llama _llama;
     private readonly Embeddings _embeddings;
+    private readonly Text2Semantic _text2Semantic;
 
     private FishTokenizer _tokenizer;
-    private Text2Semantic _text2Semantic;
 
     private bool _isReady = false;
 
@@ -29,14 +30,15 @@ public class FishSpeech : IDisposable
         ModelAsset llamaModel, ModelAsset llamaFastModel, ModelAsset embeddingModel, 
         string device = "cuda", bool streaming = false)
     {
-        var backend = GetBackendType(device);
+        var deviceType = GetDeviceType(device);
 
         _streaming = streaming;
-        _vqManager = new(encoderModel, decoderModel, backend);
+        _vqManager = new(encoderModel, decoderModel, deviceType);
         _referenceLoader = new(_vqManager);
 
-        _llama = new(llamaModel, llamaFastModel, backend);
-        _embeddings = new(embeddingModel, backend);
+        _llama = new(llamaModel, llamaFastModel, deviceType);
+        _embeddings = new(embeddingModel, deviceType);
+        _text2Semantic = new(_llama, _embeddings);
     }
 
     public void Dispose()
@@ -54,7 +56,7 @@ public class FishSpeech : IDisposable
         await LoadOrDownloadModels();
 
         _tokenizer = new FishTokenizer(Path.Combine(_checkpointPath, "tokenizer.tiktoken"));
-        _text2Semantic = new(_llama, _embeddings);
+        _text2Semantic.Initialize(_tokenizer);
 
         _isReady = true;
     }
@@ -166,7 +168,7 @@ public class FishSpeech : IDisposable
 
             // Extract codes (skip first row and prompt tokens)
             int promptLen = catEncoded.shape[1];
-            int tokensGenerated = generated.shape[0] - promptLen;
+            int tokensGenerated = generated.shape[1] - promptLen;
 
             // Log performance
             float tokensPerSec = tokensGenerated / duration;
@@ -185,14 +187,15 @@ public class FishSpeech : IDisposable
         foreach (var genCode in generatedCodes)
             segments.Add(await _vqManager.DecodeVqTokens(genCode));
 
+        foreach (var obj in globalEncoded.Union(encodedPrompts))
+            obj.Dispose();
+
         var audioData = segments.SelectMany(t => t).ToArray();
         return (VQManager.SampleRate, audioData);
     }
 
 
-
-
-    private Tensor<int> EncodeTokens(string text, int[] refTokens = null)
+    private Tensor<int> EncodeTokens(string text, int[][] refTokens = null)
     {
         text = TextCleaner.CleanText(text);
         
@@ -210,7 +213,7 @@ public class FishSpeech : IDisposable
             messages.Add(
                 new Message(
                     role: "assistant",
-                    parts: new List<IBasePart> { new TextPart("<|voice|>"), new VQPart(new int[][] { refTokens }) },
+                    parts: new List<IBasePart> { new TextPart("<|voice|>"), new VQPart(refTokens) },
                     calLoss: false
                 )
             );
@@ -232,7 +235,7 @@ public class FishSpeech : IDisposable
         return conversation.EncodeForInference(_tokenizer, CodebooksNum);
     }
 
-    private static BackendType GetBackendType(string device)
+    private static DeviceType GetDeviceType(string device)
     {
         if (device == "cuda" && !SystemInfo.supportsComputeShaders)
         {
@@ -242,8 +245,8 @@ public class FishSpeech : IDisposable
 
         return device switch
         {
-            "cuda" or "gpu" => BackendType.GPUCompute,
-            _ => BackendType.CPU,
+            "cuda" or "gpu" => DeviceType.GPU,
+            _ => DeviceType.CPU,
         };
     }
 

@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Unity.InferenceEngine;
-using UnityEngine.InputSystem;
 
 public static class TensorEx
 {
@@ -32,7 +31,7 @@ public static class TensorEx
 
         var model = graph.Compile(func(arg1, arg2));
         using var worker = new Worker(model, BackendType.CPU);
-        worker.Schedule(tensor);
+        worker.Schedule(tensor, arg);
 
         return worker.PeekOutput().ReadbackAndClone() as Tensor<T>;
     }

@@ -3,6 +3,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Unity.InferenceEngine;
 using UnityEngine;
+using DeviceType = Unity.InferenceEngine.DeviceType;
 
 public class Text2Semantic
 {
@@ -49,13 +50,12 @@ public class Text2Semantic
         var seq = new Tensor<int>(new TensorShape(codebookDim, MaxSeqLen));
 
         seq = seq.SetRange(prompt, .., ..promptLength);
-        var inputPos = new Tensor<int>(new TensorShape(promptLength), Enumerable.Range(0, promptLength).ToArray());
+        using var inputPos = new Tensor<int>(new TensorShape(promptLength), Enumerable.Range(0, promptLength).ToArray());
         var nextToken = await DecodeOneToken(prompt.View(1, codebookDim, -1), inputPos, temperature, topP, repetitionPenalty);
 
         seq = seq.SetRange(nextToken, .., promptLength);
 
-        inputPos = new Tensor<int>(new TensorShape(1), new[] { promptLength });
-        var nextTokens = await DecodeNTokens(nextToken.View(1, codebookDim, -1), inputPos, maxNewTokens - 1, temperature, topP, repetitionPenalty);
+        var nextTokens = await DecodeNTokens(nextToken.View(1, codebookDim, -1), promptLength, maxNewTokens - 1, temperature, topP, repetitionPenalty);
 
         seq = seq.Slice(.., ..(promptLength + 1 + nextTokens.shape[1]));
         seq = seq.SetRange(nextTokens, .., (promptLength + 1)..);
@@ -65,7 +65,7 @@ public class Text2Semantic
 
     private async Task<Tensor<int>> DecodeNTokens(
         Tensor<int> curToken,
-        Tensor<int> inputPos,
+        int inputPos,
         int newTokensNum,
         float temperature,
         float topP,
@@ -74,8 +74,7 @@ public class Text2Semantic
         // Initialize previous_tokens: shape (num_codebooks + 1, max_seq_len)
         var previousTokens = new Tensor<int>(new TensorShape(CodebooksNum + 1, MaxSeqLen), clearOnInit: true);
 
-        int i;
-        for (i = 0; i < newTokensNum; i++)
+        for (int i = 0; i < newTokensNum; i++)
         {
             // Compute window
             int winSize = 16;
@@ -89,10 +88,12 @@ public class Text2Semantic
                 window = previousTokens.Slice(.., (i - winSize)..i);
             }
 
+            using var inputPosTensor = new Tensor<int>(new TensorShape(1), new[] { inputPos });
+
             // Call DecodeOneTokenAR
             var nextToken = await DecodeOneToken(
                 curToken,
-                inputPos,
+                inputPosTensor,
                 temperature,
                 topP,
                 repetitionPenalty,
@@ -100,7 +101,7 @@ public class Text2Semantic
             );
 
             // Update input_pos
-            inputPos[0]++;
+            inputPos++;
 
             // Update cur_token: shape (1, num_codebooks + 1, 1)
             curToken = nextToken.View(1, CodebooksNum + 1, 1);
@@ -116,14 +117,17 @@ public class Text2Semantic
             // Check for end token
             var imEndTokenId = _tokenizer.GetTokenId(FishTokenizer.IM_END_TOKEN);
             if (curToken[0, 0, -1] == imEndTokenId)
+            {
+                newTokensNum = i + 1;
                 break;
+            }
 
             window.Dispose();
             nextToken.Dispose();
         }
 
         // Return previous_tokens[:, :i+1]
-        return previousTokens.Slice(.., ..(i + 1));
+        return previousTokens.Slice(.., ..newTokensNum);
     }
 
     private async Task<Tensor<int>> DecodeOneToken(Tensor<int> prompt, Tensor<int> inputPos,
@@ -141,10 +145,12 @@ public class Text2Semantic
             )
         };
 
-        //_llama.CleanUpCache();
+        _llama.CleanUpCache();
 
-        inputPos[0] = 0;
-        await _llama.GenerateFast(hiddenStates, inputPos);
+        using var _ = await _llama.GenerateFast(hiddenStates, 0);
+
+        tokenLogits.Dispose();
+        hiddenStates.Dispose();
 
         var newToken = codebooks[0] - _tokenizer.SemanticBeginId;
         if (newToken < 0)
@@ -155,18 +161,19 @@ public class Text2Semantic
         for (int codebookIndex = 1; codebookIndex < CodebooksNum; codebookIndex++)
         {
             hiddenStates = await _embeddings.Generate(newToken);
-            inputPos[0] = codebookIndex;
-            var logits = await _llama.GenerateFast(hiddenStates, inputPos);
-            var prevToken = previousTokens?.Slice(codebookIndex + 1, ..);
+            using var logits = await _llama.GenerateFast(hiddenStates, codebookIndex);
+            using var prevToken = previousTokens?.Slice(codebookIndex + 1, ..);
             newToken = await Sample(logits, prevToken, temperature, topP, repetitionPenalty);
 
             codebooks.Add(newToken);
+
+            hiddenStates.Dispose();
         }
 
         return new Tensor<int>(new TensorShape(codebooks.Count), codebooks.ToArray());
     }
 
-    private async Task<int> Sample(Tensor<float> tokenLogits, Tensor previousTokens, float temperature, float topP, float repetitionPenalty)
+    private async Task<int> Sample(Tensor<float> tokenLogits, Tensor<int> previousTokens, float temperature, float topP, float repetitionPenalty)
     {
         // Define shapes
         var logitsShape = tokenLogits.shape; // Shape: (batch, seq, vocab)
@@ -174,16 +181,19 @@ public class Text2Semantic
 
         var model = CreateSamplingModel(logitsShape, previousTokensShape, temperature, topP, repetitionPenalty);
 
-        using var worker = new Worker(model, BackendType.GPUCompute);
+        using var worker = new Worker(model, DeviceType.CPU);
+        using var temperatureTensor = new Tensor<float>(new TensorShape(1), new[] { temperature });
+        using var topPTensor = new Tensor<float>(new TensorShape(1), new[] { topP });
+        using var repetitionPenaltyTensor = new Tensor<float>(new TensorShape(1), new[] { repetitionPenalty });
 
         // Set inputs
         worker.SetInput("logits", tokenLogits);
         if (previousTokens != null) worker.SetInput("previous_tokens", previousTokens);
-        worker.SetInput("temperature", new Tensor<float>(new TensorShape(1), new[] { temperature }));
-        worker.SetInput("top_p", new Tensor<float>(new TensorShape(1), new[] { topP }));
-        worker.SetInput("repetition_penalty", new Tensor<float>(new TensorShape(1), new[] { repetitionPenalty }));
+        worker.SetInput("temperature", temperatureTensor);
+        worker.SetInput("top_p", topPTensor);
+        worker.SetInput("repetition_penalty", repetitionPenaltyTensor);
 
-        await worker.ScheduleAsync();
+        worker.Schedule();
 
         var result = await worker.GetOutputAsArray<int>("sampled_index");
         return result[0];
@@ -207,7 +217,7 @@ public class Text2Semantic
         var modifiedLogits = lastLogits;
         if (previousTokensShape.length > 0)
         {
-            var previousTokens = graph.AddInput<long>(previousTokensShape, "previous_tokens");
+            var previousTokens = graph.AddInput<int>(previousTokensShape, "previous_tokens");
 
             // Gather scores for previous tokens
             var scores = lastLogits.Gather(dim: 0, previousTokens);

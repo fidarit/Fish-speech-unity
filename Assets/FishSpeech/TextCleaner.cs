@@ -13,10 +13,17 @@ public static class TextCleaner
     private static readonly string ReplaceSymbolPattern = string.Join("|", SymbolsMapping.Keys.Select(Regex.Escape));
     private static readonly Regex ReplaceSymbolRegex = new(ReplaceSymbolPattern, RegexOptions.Compiled);
     private static readonly Regex EmojiRegex = new(
-        @"[\U0001F600-\U0001F64F\U0001F300-\U0001F5FF\U0001F680-\U0001F6FF\U0001F1E0-\U0001F1FF]+",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase
-    );
-    private static readonly Regex ContinuousPunctuationRegex = new Regex(@"[,]{2,}", RegexOptions.Compiled);
+        @"\p{Cs}\p{Cs}|" +                  // Суррогатные пары (эмодзи вне BMP)
+        @"[\u2600-\u26FF\u2700-\u27BF]|" +  // Основные символы
+        @"[\uD83C][\uDF00-\uDFFF]|" +       // Диапазон 1F300-1F3FF
+        @"[\uD83D][\uDC00-\uDE4F]|" +       // Диапазон 1F400-1F64F
+        @"[\uD83D][\uDE80-\uDEFF]|" +       // Диапазон 1F680-1F6FF
+        @"[\uD83E][\uDD00-\uDDFF]|" +       // Диапазон 1F900-1F9FF
+        @"[\uD83E][\uDE70-\uDEFF]|" +       // Диапазон 1FA70-1FAFF
+        @"[\uD83C][\uDDE6-\uDDFF]|" +       // Флаги стран
+        @"(?:\u200D[\uD83C-\uD83E][\uDC00-\uDFFF])+",  // Комбинированные эмодзи
+        RegexOptions.Compiled);
+    private static readonly Regex ContinuousPunctuationRegex = new(@"[,]{2,}", RegexOptions.Compiled);
 
     public static string CleanText(string text)
     {

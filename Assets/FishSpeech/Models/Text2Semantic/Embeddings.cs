@@ -4,13 +4,11 @@ using Unity.InferenceEngine;
 
 public class Embeddings : IDisposable
 {
-    private readonly BackendType _backend;
     private readonly Worker _worker;
 
-    public Embeddings(ModelAsset model, BackendType backend)
+    public Embeddings(ModelAsset model, DeviceType device)
     {
-        _worker = new Worker(ModelLoader.Load(model), _backend);
-        _backend = backend;
+        _worker = new Worker(ModelLoader.Load(model), device);
     }
 
     public void Dispose()
@@ -20,7 +18,7 @@ public class Embeddings : IDisposable
 
     public async Task<Tensor<float>> Generate(int token)
     {
-        var inputTensor = new Tensor<int>(new TensorShape(1), new[] { token });
+        using var inputTensor = new Tensor<int>(new TensorShape(1), new[] { token });
 
         _worker.SetInput("input", inputTensor);
 

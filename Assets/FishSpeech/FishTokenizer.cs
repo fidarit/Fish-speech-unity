@@ -2,9 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text;
-using System.Text.RegularExpressions;
-using UnityEngine;
+using Tiktoken.Encodings;
+using TikEncoder = Tiktoken.Encoder;
+using TikEncoding = Tiktoken.Encodings.Encoding;
 
 public class FishTokenizer
 {
@@ -14,7 +14,7 @@ public class FishTokenizer
     private readonly int semanticBeginId;
     private readonly int semanticEndId;
     private readonly int[] semanticIdToTokenId; // Maps semantic IDs to token IDs
-    private readonly Regex pattern;
+    private readonly TikEncoder tiktoken;
 
     // Constants
     public const int TIKTOKEN_MAX_ENCODE_CHARS = 400_000;
@@ -35,7 +35,7 @@ public class FishTokenizer
         MODALITY_TEXT_TOKEN, MODALITY_VOICE_TOKEN, MODALITY_INTERLEAVE_TOKEN
     }.Concat(SEMANTIC_TOKENS).ToArray();
 
-    public FishTokenizer(string modelPath)
+    public FishTokenizer(string modelPath) 
     {
         mergeableRanks = LoadTiktokenBpe(modelPath);
         allSpecialTokensWithIds = new Dictionary<string, int>();
@@ -58,18 +58,20 @@ public class FishTokenizer
         semanticBeginId = allSpecialTokensWithIds[SEMANTIC_TOKENS[0]];
         semanticEndId = allSpecialTokensWithIds[SEMANTIC_TOKENS[^1]];
 
-        // Initialize regex pattern (translated from FISH_TIKTOKEN_PATTERN)
-        pattern = new Regex(
-            @"(?i:'s|'t|'re|'ve|'m|'ll|'d)|" +
-            @"\p{P}|" +
-            @"[^\r\n\p{L}\p{N}]?\p{L}+|" +
-            @"\p{N}|" +
-            @" ?[^\s\p{L}\p{N}]+[\r\n]*|" +
-            @"\s*[\r\n]+|" +
-            @"\s+(?!\S)|" +
+        var patterns = new List<string>()
+        {
+            @"(?i:'s|'t|'re|'ve|'m|'ll|'d)",
+            @"\p{P}",
+            @"[^\r\n\p{L}\p{N}]?\p{L}+",
+            @"\p{N}",
+            @" ?[^\s\p{L}\p{N}]+[\r\n]*",
+            @"\s*[\r\n]+",
+            @"\s+(?!\S)",
             @"\s+",
-            RegexOptions.Compiled
-        );
+        };
+
+        var encoding = new TikEncoding(nameof(Tiktoken), patterns, mergeableRanks, allSpecialTokensWithIds);
+        tiktoken = new(encoding);
     }
 
     public int SemanticBeginId => semanticBeginId;
@@ -77,19 +79,25 @@ public class FishTokenizer
 
     private static Dictionary<byte[], int> LoadTiktokenBpe(string tiktokenBpeFile)
     {
-        var data = new Dictionary<byte[], int>();
-        string[] lines = File.ReadAllLines(tiktokenBpeFile);
+        var data = new Dictionary<byte[], int>(new ByteArrayComparer());
+        var lines = File.ReadAllLines(tiktokenBpeFile);
+
         foreach (string line in lines)
         {
-            if (string.IsNullOrWhiteSpace(line)) continue;
-            string[] parts = line.Split(' ', 2);
-            if (parts.Length != 2) continue;
-            byte[] token = Convert.FromBase64String(parts[0]);
+            if (string.IsNullOrWhiteSpace(line)) 
+                continue;
+
+            var parts = line.Split(' ', 2);
+            if (parts.Length != 2)
+                continue;
+
+            var token = Convert.FromBase64String(parts[0]);
             if (int.TryParse(parts[1], out int rank))
             {
                 data[token] = rank;
             }
         }
+
         return data;
     }
 
@@ -103,55 +111,10 @@ public class FishTokenizer
         if (string.IsNullOrEmpty(input)) 
             return Array.Empty<int>();
 
-        // Split input into chunks to avoid exceeding max length
-        var subs = new List<string>();
-        for (int i = 0; i < input.Length; i += TIKTOKEN_MAX_ENCODE_CHARS)
-        {
-            int length = Math.Min(TIKTOKEN_MAX_ENCODE_CHARS, input.Length - i);
-            subs.Add(input.Substring(i, length));
-        }
+        var allowedSpecials = allowedSpecial
+            ? ALL_SPECIAL_TOKENS
+            : Array.Empty<string>();
 
-        var result = new List<int>();
-
-        foreach (string sub in subs)
-        {
-            // Split text using regex pattern
-            var matches = pattern.Matches(sub);
-            var tokens = matches.Cast<Match>().Select(m => m.Value).ToList();
-
-            foreach (string token in tokens)
-            {
-                if (allowedSpecial && allSpecialTokensWithIds.TryGetValue(token, out var id))
-                {
-                    result.Add(id);
-                    continue;
-                }
-
-                // Simple BPE encoding (mock; replace with actual BPE logic if available)
-                byte[] bytes = Encoding.UTF8.GetBytes(token);
-                if (mergeableRanks.TryGetValue(bytes, out int rank))
-                {
-                    result.Add(rank);
-                    continue;
-                }
-
-                // Fallback: encode each character
-                foreach (char c in token)
-                {
-                    bytes = Encoding.UTF8.GetBytes(c.ToString());
-                    if (mergeableRanks.TryGetValue(bytes, out rank))
-                    {
-                        result.Add(rank);
-                    }
-                    else
-                    {
-                        Debug.LogWarning($"Unknown token: {c}");
-                        result.Add(mergeableRanks.Count); // Fallback ID
-                    }
-                }
-            }
-        }
-
-        return result.ToArray();
+        return tiktoken.EncodeWithAllowedSpecial(input, allowedSpecials).ToArray();
     }
 }

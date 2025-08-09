@@ -2,24 +2,23 @@ using System;
 using System.Threading.Tasks;
 using Unity.InferenceEngine;
 using UnityEngine;
+using DeviceType = Unity.InferenceEngine.DeviceType;
 
 public class VQManager : IDisposable
 {
     public const int SampleRate = 44_100;
-
-    private readonly BackendType _backend;
+    private const int NMels = 160;
+    private const int FrameSize = 8;
 
     private readonly Worker _encoderWorker;
     private readonly Worker _decoderWorker;
 
-    private readonly LogMelSpectrogram _spectrogram = new(sampleRate: SampleRate);
+    private readonly LogMelSpectrogram _spectrogram = new(sampleRate: SampleRate, nMels: NMels);
 
-    public VQManager(ModelAsset encoderModel, ModelAsset decoderModel, BackendType backend)
+    public VQManager(ModelAsset encoderModel, ModelAsset decoderModel, DeviceType device)
     {
-        _encoderWorker = new Worker(ModelLoader.Load(encoderModel), _backend);
-        _decoderWorker = new Worker(ModelLoader.Load(decoderModel), _backend);
-
-        _backend = backend;
+        _encoderWorker = new Worker(ModelLoader.Load(encoderModel), device);
+        _decoderWorker = new Worker(ModelLoader.Load(decoderModel), device);
     }
 
     public void Dispose()
@@ -31,16 +30,16 @@ public class VQManager : IDisposable
 
     public async Task<float[]> DecodeVqTokens(int[] codes)
     {
-        var codesTensor = new Tensor<int>(new TensorShape(1, 8, codes.Length), codes);
+        using var codesTensor = new Tensor<int>(new TensorShape(1, FrameSize, codes.Length / FrameSize), codes);
 
-        _decoderWorker.SetInput("promt", codesTensor);
+        _decoderWorker.SetInput("prompt", codesTensor);
 
         await _decoderWorker.ScheduleAsync();
 
         return await _decoderWorker.GetOutputAsArray<float>("audio");
     }
 
-    public async Task<int[]> EncodeReference(AudioClip audio)
+    public async Task<int[][]> EncodeReference(AudioClip audio)
     {
         var audioData = new float[audio.samples];
         audio.GetData(audioData, 0);
@@ -48,14 +47,14 @@ public class VQManager : IDisposable
         if (audio.channels > 1)
             audioData = ConvertToMono(audioData, audio.channels);
 
-        var melData = _spectrogram.Compute(audioData, audio.frequency);        
-        var melDataTensor = new Tensor<float>(new TensorShape(1, 1, melData.Length), melData);
+        var melData = _spectrogram.Compute(audioData);        
+        using var melDataTensor = new Tensor<float>(new TensorShape(1, NMels, melData.Length / NMels), melData);
 
         _encoderWorker.SetInput("mels", melDataTensor);
 
         await _encoderWorker.ScheduleAsync();
 
-        return await _encoderWorker.GetOutputAsArray<int>("promt");
+        return await _encoderWorker.GetOutputAs2DArray<int>("prompt");
     }
 
     private float[] ConvertToMono(float[] audio, int channels)
