@@ -28,8 +28,16 @@ public class FishSpeech : IDisposable
 
     public FishSpeech(ModelAsset encoderModel, ModelAsset decoderModel,
         ModelAsset llamaModel, ModelAsset llamaFastModel, ModelAsset embeddingModel, 
-        string device = "cuda", bool streaming = false)
+        string device = "cuda", bool streaming = false,
+        float topP = 0.7f,
+        float temperature = 0.7f,
+        float repetitionPenalty = 1.2f)
     {
+        // Validate parameters
+        if (topP <= 0 || topP > 1) throw new ArgumentException("topP must be in (0, 1]");
+        if (repetitionPenalty <= 0 || repetitionPenalty >= 2) throw new ArgumentException("repetition_penalty must be in (0, 2)");
+        if (temperature <= 0 || temperature >= 2) throw new ArgumentException("temperature must be in (0, 2)");
+
         var deviceType = GetDeviceType(device);
 
         _streaming = streaming;
@@ -37,8 +45,8 @@ public class FishSpeech : IDisposable
         _referenceLoader = new(_vqManager);
 
         _llama = new(llamaModel, llamaFastModel, deviceType);
-        _embeddings = new(embeddingModel, deviceType);
-        _text2Semantic = new(_llama, _embeddings);
+        _embeddings = new(embeddingModel, DeviceType.CPU);
+        _text2Semantic = new(_llama, _embeddings, temperature, topP, repetitionPenalty);
     }
 
     public void Dispose()
@@ -82,20 +90,12 @@ public class FishSpeech : IDisposable
         string text,
         AudioClip referenceAudio = null,
         string referenceAudioText = "",
-        float topP = 0.7f,
-        float temperature = 0.7f,
-        float repetitionPenalty = 1.2f,
         int maxNewTokens = 1024,
         int chunkLength = 200,
         bool useMemoryCache = true)
     {
         await Initialize();
         
-        // Validate parameters
-        if (topP <= 0 || topP > 1) throw new ArgumentException("topP must be in (0, 1]");
-        if (repetitionPenalty <= 0 || repetitionPenalty >= 2) throw new ArgumentException("repetition_penalty must be in (0, 2)");
-        if (temperature <= 0 || temperature >= 2) throw new ArgumentException("temperature must be in (0, 2)");
-
         var encodedPrompts = new List<Tensor<int>>
         {
             new Conversation(
@@ -131,7 +131,7 @@ public class FishSpeech : IDisposable
             globalEncoded.Add(seq);
 
             // Select tokens within maxLength
-            int[] lengths = globalEncoded.Select(s => s.shape[1]).Reverse().ToArray();
+            var lengths = globalEncoded.Select(s => s.shape[1]).Skip(1).Reverse();
             int count = 0;
             int i = 0;
             int promptLength = encodedPrompts.Sum(p => p.shape[1]);
@@ -144,10 +144,9 @@ public class FishSpeech : IDisposable
                 }
                 i++;
             }
+
             if (i != 0 && i % 2 == 0)
-            {
                 i--;
-            }
 
             // Create partial encoded sequence
             List<Tensor<int>> partialEncoded = i < globalEncoded.Count - 2
@@ -159,11 +158,11 @@ public class FishSpeech : IDisposable
             }
 
             // Concatenate tokens
-            var catEncoded = partialEncoded.Concat(dim: 1);
+            using var catEncoded = partialEncoded.Concat(dim: 1);
 
             // Generate tokens
             float startTime = Time.realtimeSinceStartup;
-            var generated = await _text2Semantic.Generate(catEncoded, maxNewTokens, temperature, topP, repetitionPenalty);
+            var generated = await _text2Semantic.Generate(catEncoded, maxNewTokens);
             float duration = Time.realtimeSinceStartup - startTime;
 
             // Extract codes (skip first row and prompt tokens)
@@ -174,7 +173,7 @@ public class FishSpeech : IDisposable
             float tokensPerSec = tokensGenerated / duration;
             Debug.Log($"Generated {tokensGenerated} tokens in {duration:F2} seconds, {tokensPerSec:F2} tokens/sec");
 
-            var codes = generated.Slice(1.., (promptLen + 1)..);
+            using var codes = generated.Slice(1.., (promptLen + 1)..);
 
             // Store generated codes and decoded tokens
             generatedCodes.Add(codes.DownloadToArray());
@@ -224,7 +223,8 @@ public class FishSpeech : IDisposable
                 new Message(
                     role: "assistant",
                     parts: new List<IBasePart> { new TextPart("<|voice|>") },
-                    calLoss: false
+                    calLoss: false,
+                    addImEnd: false
                 )
             );
         }

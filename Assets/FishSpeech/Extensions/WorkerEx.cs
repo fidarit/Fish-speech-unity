@@ -46,6 +46,9 @@ public static class WorkerEx
 
     public static async Task ScheduleAsync(this Worker worker, float desiredFrameRate = 60f)
     {
+#if UNITY_EDITOR
+        worker.Schedule();
+#else
         var iterator = worker.ScheduleIterable();
 
         var lastUpdateTime = Time.unscaledTime;
@@ -58,5 +61,6 @@ public static class WorkerEx
             await Task.Yield();
             lastUpdateTime = Time.unscaledTime;
         }
+#endif
     }
 }

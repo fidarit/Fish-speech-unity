@@ -20,7 +20,7 @@ public class FishTokenizer
     public const int TIKTOKEN_MAX_ENCODE_CHARS = 400_000;
     public const string BOS_TOKEN = "<|begin_of_text|>";
     public const string EOS_TOKEN = "<|end_of_text|>";
-    public const string PAD_TOKEN = " ";
+    public const string PAD_TOKEN = "<|pad|>";
     public const string IM_START_TOKEN = "<|im_start|>";
     public const string IM_END_TOKEN = "<|im_end|>";
     public const string MODALITY_TEXT_TOKEN = "<|text|>";
@@ -106,15 +106,11 @@ public class FishTokenizer
         return allSpecialTokensWithIds.TryGetValue(token, out int id) ? id : -1;
     }
 
-    public int[] Encode(string input, bool allowedSpecial = true)
+    public int[] Encode(string input)
     {
         if (string.IsNullOrEmpty(input)) 
             return Array.Empty<int>();
 
-        var allowedSpecials = allowedSpecial
-            ? ALL_SPECIAL_TOKENS
-            : Array.Empty<string>();
-
-        return tiktoken.EncodeWithAllowedSpecial(input, allowedSpecials).ToArray();
+        return tiktoken.EncodeWithAllowedSpecial(input, ALL_SPECIAL_TOKENS).ToArray();
     }
 }

@@ -17,9 +17,11 @@ public class test : MonoBehaviour
     [Multiline]
     [SerializeField] private string _inputText = "А ты немного изменился";
 
+    private AudioClip _result;
+
     async void Start()
     {
-        var fishSpeech = new FishSpeech(_encoderModel, _decoderModel, _llamaModel, _llamaFastModel, _embeddingModel);
+        using var fishSpeech = new FishSpeech(_encoderModel, _decoderModel, _llamaModel, _llamaFastModel, _embeddingModel);
 
         (var sampleRate, var audioData) = await fishSpeech.GenerateSpeech(
             text: _inputText,
@@ -27,10 +29,16 @@ public class test : MonoBehaviour
             referenceAudioText: _retText
             );
 
-        var clip = AudioClip.Create("PiperAudio", audioData.Length, 1, sampleRate, false);
+        _result = AudioClip.Create("PiperAudio", audioData.Length, 1, sampleRate, false);
+        _result.SetData(audioData, 0);
 
-        clip.SetData(audioData, 0);
+        Play();
+    }
 
-        AudioSource.PlayClipAtPoint(clip, Vector3.zero);
+    [ContextMenu(nameof(Play))]
+    public void Play()
+    {
+        if (_result != null)
+            AudioSource.PlayClipAtPoint(_result, Vector3.zero);
     }
 }

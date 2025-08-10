@@ -43,6 +43,14 @@ public static class TensorEx
 
     public static Tensor<T> View<T>(this Tensor<T> tensor, params int[] indices) where T : unmanaged
     {
+        tensor = tensor.ReadbackAndClone();
+        tensor.View_(indices);
+
+        return tensor;
+    }
+
+    public static void View_<T>(this Tensor<T> tensor, params int[] indices) where T : unmanaged
+    {
         var totalElements = tensor.shape.length;
 
         // Count and find index of -1
@@ -84,10 +92,7 @@ public static class TensorEx
                 throw new ArgumentException("Specified dimensions do not match tensor's total elements.");
         }
 
-        tensor = tensor.ReadbackAndClone();
         tensor.Reshape(new TensorShape(indices));
-
-        return tensor;
     }
 
     public static Tensor<T> SetRange<T>(this Tensor<T> tensor, Tensor<T> value, params Range[] ranges) where T : unmanaged
