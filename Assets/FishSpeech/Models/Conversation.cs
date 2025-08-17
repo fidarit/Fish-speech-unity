@@ -98,7 +98,7 @@ public class Conversation
         var tokens = new Tensor<int>(new(totalLength), encoded.Tokens);
 
         var values = new Tensor<int>(new(numCodebooks + 1, totalLength));
-        values = values.SetRange(tokens, 0..1, ..);
+        values.SetRange(tokens, 0..1, ..);
 
         if (encoded.VqParts == null || encoded.VqParts.Count == 0)
         {

@@ -1,5 +1,5 @@
 using System;
-using System.Threading.Tasks;
+using System.Threading;
 using Unity.InferenceEngine;
 using UnityEngine;
 using DeviceType = Unity.InferenceEngine.DeviceType;
@@ -8,7 +8,7 @@ public class VQManager : IDisposable
 {
     public const int SampleRate = 44_100;
     private const int NMels = 160;
-    private const int FrameSize = 8;
+    private const int FrameSize = Text2Semantic.CodebooksNum;
 
     private readonly Worker _encoderWorker;
     private readonly Worker _decoderWorker;
@@ -28,18 +28,18 @@ public class VQManager : IDisposable
         _spectrogram.Dispose();
     }
 
-    public async Task<float[]> DecodeVqTokens(int[] codes)
+    public async Awaitable<float[]> DecodeVqTokens(int[] codes, CancellationToken cancellationToken)
     {
         using var codesTensor = new Tensor<int>(new TensorShape(1, FrameSize, codes.Length / FrameSize), codes);
 
         _decoderWorker.SetInput("prompt", codesTensor);
 
-        await _decoderWorker.ScheduleAsync();
+        await _decoderWorker.ScheduleAsync(cancellationToken);
 
         return await _decoderWorker.GetOutputAsArray<float>("audio");
     }
 
-    public async Task<int[][]> EncodeReference(AudioClip audio)
+    public async Awaitable<int[][]> EncodeReference(AudioClip audio, CancellationToken cancellationToken)
     {
         var audioData = new float[audio.samples];
         audio.GetData(audioData, 0);
@@ -52,7 +52,7 @@ public class VQManager : IDisposable
 
         _encoderWorker.SetInput("mels", melDataTensor);
 
-        await _encoderWorker.ScheduleAsync();
+        await _encoderWorker.ScheduleAsync(cancellationToken);
 
         return await _encoderWorker.GetOutputAs2DArray<int>("prompt");
     }

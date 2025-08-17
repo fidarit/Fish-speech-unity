@@ -10,18 +10,18 @@ using Unity.Mathematics;
 /// </summary>
 public sealed class BurstSTFT : IDisposable
 {
-    readonly int _nfft;
-    readonly int _halfN;
-    readonly int _log2N;
+    private readonly int _nfft;
+    private readonly int _halfN;
+    private readonly int _log2N;
 
     // twiddles for full FFT length stored once (size nfft/2)
-    NativeArray<float2> _twiddles;
+    private NativeArray<float2> _twiddles;
     // bit reversal table (size nfft)
-    NativeArray<int> _bitrev;
+    private NativeArray<int> _bitrev;
 
-    private List<IDisposable> _tempDisposables = new();
+    private readonly List<IDisposable> _tempDisposables = new();
 
-    bool _disposed;
+    private bool _disposed;
 
     public BurstSTFT(int n_fft)
     {
@@ -37,32 +37,6 @@ public sealed class BurstSTFT : IDisposable
 
         _bitrev = new NativeArray<int>(_nfft, Allocator.Persistent);
         BuildBitrev();
-    }
-
-    void BuildTwiddles()
-    {
-        for (int k = 0; k < _nfft / 2; ++k)
-        {
-            float a = -2f * math.PI * k / _nfft;
-            _twiddles[k] = new float2(math.cos(a), math.sin(a));
-        }
-    }
-
-    void BuildBitrev()
-    {
-        for (int i = 0; i < _nfft; ++i)
-            _bitrev[i] = BitReverse(i, _log2N);
-    }
-
-    static int BitReverse(int x, int bits)
-    {
-        int y = 0;
-        for (int i = 0; i < bits; ++i)
-        {
-            y = (y << 1) | (x & 1);
-            x >>= 1;
-        }
-        return y;
     }
 
     /// <summary>
@@ -131,7 +105,7 @@ public sealed class BurstSTFT : IDisposable
 
             for (int i = 0; i < padRight; ++i)
             {
-                int src = newL - padRight * 2 + i - 1;
+                int src = newL - padRight - 2 - i;
                 src = math.max(src, 0);
                 padded[newL - i - 1] = padded[src];
             }
@@ -198,6 +172,7 @@ public sealed class BurstSTFT : IDisposable
             work = work,
             nfft = _nfft,
             bins = bins,
+            frames = frames,
             output = output
         };
 
@@ -211,11 +186,39 @@ public sealed class BurstSTFT : IDisposable
     {
         for (int i = 0; i < _tempDisposables.Count; i++)
             _tempDisposables[i].Dispose();
+
+        _tempDisposables.Clear();
+    }
+
+    private void BuildTwiddles()
+    {
+        for (int k = 0; k < _nfft / 2; ++k)
+        {
+            float a = -2f * math.PI * k / _nfft;
+            _twiddles[k] = new float2(math.cos(a), math.sin(a));
+        }
+    }
+
+    private void BuildBitrev()
+    {
+        for (int i = 0; i < _nfft; ++i)
+            _bitrev[i] = BitReverse(i, _log2N);
+    }
+
+    private static int BitReverse(int x, int bits)
+    {
+        int y = 0;
+        for (int i = 0; i < bits; ++i)
+        {
+            y = (y << 1) | (x & 1);
+            x >>= 1;
+        }
+        return y;
     }
 
     // Stage 1: prepare frames (bit-reversal copy)
     [BurstCompile(CompileSynchronously = true)]
-    struct FramePrepJob : IJobParallelFor
+    private struct FramePrepJob : IJobParallelFor
     {
         [ReadOnly] public NativeArray<float> padded; // padded signal
         [ReadOnly] public NativeArray<float> win;    // window length nfft
@@ -245,7 +248,7 @@ public sealed class BurstSTFT : IDisposable
     // Stage 2: one DFT stage (len). Operates on whole batch work buffer.
     // We'll implement as IJob to avoid too-fine-grained scheduling; it loops internal blocks and frames.
     [BurstCompile(CompileSynchronously = true)]
-    struct DftStageJob : IJob
+    private struct DftStageJob : IJob
     {
         [NativeDisableParallelForRestriction]
         public NativeArray<float2> work; // frames * nfft
@@ -282,24 +285,23 @@ public sealed class BurstSTFT : IDisposable
         }
     }
 
-    // Stage 3: write onesided bins from batch 'work' to global output
+    // Stage 3: write onesided bins in transposed layout: [bin, frame]
     [BurstCompile(CompileSynchronously = true)]
-    struct PostprocessJob : IJobParallelFor
+    private struct PostprocessJob : IJobParallelFor
     {
         [ReadOnly] public NativeArray<float2> work; // frames * nfft
         public int nfft;
         public int bins; // nfft/2+1
-        [NativeDisableParallelForRestriction] public NativeArray<float2> output; // frames*bins
+        public int frames;
+        [NativeDisableParallelForRestriction] public NativeArray<float2> output; // bins*frames
 
         public void Execute(int frameIdx)
         {
             int baseWork = frameIdx * nfft;
-            int baseOut = frameIdx * bins;
 
-            // copy k = 0..halfN
             for (int k = 0; k < bins; ++k)
             {
-                output[baseOut + k] = work[baseWork + k];
+                output[k * frames + frameIdx] = work[baseWork + k];
             }
         }
     }

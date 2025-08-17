@@ -1,84 +1,71 @@
 using System;
-using System.Threading.Tasks;
+using System.Threading;
 using Unity.InferenceEngine;
+using UnityEngine;
+using DeviceType = Unity.InferenceEngine.DeviceType;
 
 public class Llama : IDisposable
 {
-    private readonly Worker _mainWorker;
-    private readonly Worker _fastWorker;
+    private readonly Tensor _temperature;
+    private readonly Tensor _topP;
+    private readonly Tensor _repetitionPenalty;
 
-    private Tensor _k_caches_fast;
-    private Tensor _v_caches_fast;
+    private Tensor _k_caches;
+    private Tensor _v_caches;
 
-    private TensorShape _fastModelCacheShape = new(4, 1, 2, 8, 64);
+    private readonly Worker _worker;
 
-    public Llama(ModelAsset mainModelAsset, ModelAsset fastModelAsset, DeviceType device)
+    public Llama(ModelAsset modelAsset, DeviceType device,
+        float temperature, float topP, float repetitionPenalty)
     {
-        var mainModel = ModelLoader.Load(mainModelAsset);
-        var fastModel = ModelLoader.Load(fastModelAsset);
+        _worker = new Worker(ModelLoader.Load(modelAsset), device);
 
-        _mainWorker = new Worker(mainModel, device);
-        _fastWorker = new Worker(fastModel, device);
+        _topP = new Tensor<float>(new TensorShape(), new[] { topP });
+        _temperature = new Tensor<float>(new TensorShape(), new[] { temperature });
+        _repetitionPenalty = new Tensor<float>(new TensorShape(), new[] { repetitionPenalty });
+
+        var cacheShape = new TensorShape(24, 1, 2, 8192, 64);
+
+        _k_caches = new Tensor<float>(cacheShape);
+        _v_caches = new Tensor<float>(cacheShape);
     }
 
     public void Dispose()
     {
-        _mainWorker.Dispose();
-        _fastWorker.Dispose();
+        _worker.Dispose();
+
+        _topP.Dispose();
+        _temperature.Dispose();
+        _repetitionPenalty.Dispose();
+
+        _k_caches.Dispose();
+        _v_caches.Dispose();
     }
 
-    public async Task<(Tensor<float> tokenLogits, Tensor<float> hiddenStates)> Generate(
-        Tensor<int> x,
-        Tensor<int> inputPos)
+    public async Awaitable<Tensor<int>> Generate(
+        Tensor<int> currentTokens,
+        Tensor<int> inputPos,
+        Tensor<int> prevTokens,
+        CancellationToken cancellationToken)
     {
-        _mainWorker.SetInput("x", x);
-        _mainWorker.SetInput("input_pos", inputPos);
+        _worker.SetInput("current_tokens", currentTokens);
+        _worker.SetInput("input_pos", inputPos);
+        _worker.SetInput("prev_tokens", prevTokens);
 
-        await _mainWorker.ScheduleAsync();
+        _worker.SetInput("temperature", _temperature);
+        _worker.SetInput("top_p", _topP);
+        _worker.SetInput("repetition_penalty", _repetitionPenalty);
 
-        var tokenLogits = await _mainWorker.GetOutput<float>("token_logits");
-        var hiddenStates = await _mainWorker.GetOutput<float>("hidden_states");
+        _worker.SetInput("k_caches_in", _k_caches);
+        _worker.SetInput("v_caches_in", _v_caches);
 
-        return (tokenLogits, hiddenStates);
-    }
+        await _worker.ScheduleAsync(cancellationToken);
 
-    public async Task<Tensor<float>> GenerateFast(
-        Tensor<float> x,
-        int inputPos)
-    {
-        if (x.shape.rank > 2)
-            x.Reshape(x.shape.Squeeze(0));
-        
-        if (x.shape.rank < 2)
-            x.Reshape(x.shape.Unsqueeze(0));
+        var tokens = await _worker.GetOutput<int>("token_logits");
 
-        using var inputPosTensor = new Tensor<int>(new TensorShape(1), new[] { inputPos });
+        _worker.CopyOutput("k_caches_out", ref _k_caches);
+        _worker.CopyOutput("v_caches_out", ref _v_caches);
 
-        _k_caches_fast ??= new Tensor<float>(_fastModelCacheShape);
-        _v_caches_fast ??= new Tensor<float>(_fastModelCacheShape);
-
-        _fastWorker.SetInput("x", x);
-        _fastWorker.SetInput("input_pos", inputPosTensor);
-        _fastWorker.SetInput("k_caches_in", _k_caches_fast);
-        _fastWorker.SetInput("v_caches_in", _v_caches_fast);
-
-        await _fastWorker.ScheduleAsync();
-
-        _k_caches_fast.Dispose();
-        _v_caches_fast.Dispose();
-
-        _k_caches_fast = _fastWorker.PeekOutput("k_caches_out");
-        _v_caches_fast = _fastWorker.PeekOutput("v_caches_out");
-
-        return await _fastWorker.GetOutput<float>("codebook_logits");
-    }
-
-    public void CleanUpCache()
-    {
-        _k_caches_fast?.Dispose();
-        _v_caches_fast?.Dispose();
-
-        _k_caches_fast = null;
-        _v_caches_fast = null;
+        return tokens;
     }
 }

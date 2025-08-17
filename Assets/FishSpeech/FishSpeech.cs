@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Threading.Tasks;
+using System.Threading;
 using Unity.InferenceEngine;
 using UnityEngine;
 using UnityEngine.Networking;
@@ -19,15 +19,13 @@ public class FishSpeech : IDisposable
     private readonly VQManager _vqManager;
     private readonly ReferenceLoader _referenceLoader;
     private readonly Llama _llama;
-    private readonly Embeddings _embeddings;
     private readonly Text2Semantic _text2Semantic;
 
     private FishTokenizer _tokenizer;
 
     private bool _isReady = false;
 
-    public FishSpeech(ModelAsset encoderModel, ModelAsset decoderModel,
-        ModelAsset llamaModel, ModelAsset llamaFastModel, ModelAsset embeddingModel, 
+    public FishSpeech(ModelAsset encoderModel, ModelAsset decoderModel, ModelAsset llamaModel, 
         string device = "cuda", bool streaming = false,
         float topP = 0.7f,
         float temperature = 0.7f,
@@ -44,24 +42,23 @@ public class FishSpeech : IDisposable
         _vqManager = new(encoderModel, decoderModel, deviceType);
         _referenceLoader = new(_vqManager);
 
-        _llama = new(llamaModel, llamaFastModel, deviceType);
-        _embeddings = new(embeddingModel, DeviceType.CPU);
-        _text2Semantic = new(_llama, _embeddings, temperature, topP, repetitionPenalty);
+        _llama = new(llamaModel, deviceType, temperature, topP, repetitionPenalty);
+        _text2Semantic = new(_llama);
     }
 
     public void Dispose()
     {
         _vqManager.Dispose();
         _llama.Dispose();
-        _embeddings.Dispose();
     }
 
-    public async Task Initialize()
+    public async Awaitable Initialize(CancellationToken cancellationToken = default)
     {
         if (_isReady)
             return;
 
-        await LoadOrDownloadModels();
+        Directory.CreateDirectory(_checkpointPath);
+        await LoadOrDownloadModels(cancellationToken);
 
         _tokenizer = new FishTokenizer(Path.Combine(_checkpointPath, "tokenizer.tiktoken"));
         _text2Semantic.Initialize(_tokenizer);
@@ -73,28 +70,22 @@ public class FishSpeech : IDisposable
     /// Generates speech from text.
     /// </summary>
     /// <param name="text">Text to synthesize.</param>
-    /// <param name="referenceAudio">
-    ///    Path to reference audio (string, Path, bytes, or null). 
-    ///    If path is provided, referenceAudioText is ignored.
-    /// </param>
-    /// <param name="referenceAudioText">Deprecated.</param>
-    /// <param name="topP">Top-p sampling parameter.</param>
-    /// <param name="temperature">Temperature sampling parameter.</param>
-    /// <param name="repetitionPenalty">Repetition penalty for sampling.</param>
+    /// <param name="referenceAudio"></param>
+    /// <param name="referenceAudioText"></param>
     /// <param name="maxNewTokens">Maximum number of generated tokens.</param>
-    /// <param name="seed">Seed for reproducibility.</param>
     /// <param name="chunkLength">Length of iterative prompt (in words).</param>
     /// <param name="useMemoryCache">Whether to use reference audio caching.</param>
     /// <returns>(sampleRate, waveform) - Tuple containing sample rate and audio waveform array.</returns>
-    public async Task<(int sampleRate, float[] audioData)> GenerateSpeech(
+    public async Awaitable<(int sampleRate, float[] audioData)> GenerateSpeech(
         string text,
-        AudioClip referenceAudio = null,
-        string referenceAudioText = "",
+        AudioClip referenceAudio,
+        string referenceAudioText,
         int maxNewTokens = 1024,
         int chunkLength = 200,
-        bool useMemoryCache = true)
+        bool useMemoryCache = true,
+        CancellationToken cancellationToken = default)
     {
-        await Initialize();
+        await Initialize(cancellationToken);
         
         var encodedPrompts = new List<Tensor<int>>
         {
@@ -107,14 +98,8 @@ public class FishSpeech : IDisposable
             ).EncodeForInference(_tokenizer, CodebooksNum)
         };
 
-        bool usePrompt = referenceAudio != null && !string.IsNullOrWhiteSpace(referenceAudioText);
-        if (usePrompt)
-        {
-            var refTokens = await _referenceLoader.LoadByHash(referenceAudio, useMemoryCache);
-
-            encodedPrompts.Add(EncodeTokens(referenceAudioText, refTokens));
-        }
-
+        var refereceTokens = await _referenceLoader.LoadByHash(referenceAudio, useMemoryCache, cancellationToken);
+        encodedPrompts.Add(EncodeTokens(referenceAudioText, refereceTokens));
 
         var texts = new List<string> { text };
         var encoded = texts.Select(t => EncodeTokens(t)).ToList();
@@ -122,13 +107,11 @@ public class FishSpeech : IDisposable
         var globalEncoded = new List<Tensor<int>>();
         var generatedCodes = new List<int[]>();
 
-        var segIdx = 0;
-        while(segIdx < encoded.Count)
+        for (int segIdx = 0; segIdx < encoded.Count; segIdx++)
         {
             Debug.Log($"Generating sentence {segIdx + 1}/{encoded.Count}");
 
-            var seq = encoded[segIdx];
-            globalEncoded.Add(seq);
+            globalEncoded.Add(encoded[segIdx]);
 
             // Select tokens within maxLength
             var lengths = globalEncoded.Select(s => s.shape[1]).Skip(1).Reverse();
@@ -152,21 +135,19 @@ public class FishSpeech : IDisposable
             List<Tensor<int>> partialEncoded = i < globalEncoded.Count - 2
                 ? globalEncoded.Take(2).Concat(globalEncoded.Skip(globalEncoded.Count - i)).ToList()
                 : globalEncoded.ToList();
-            if (usePrompt)
-            {
-                partialEncoded = encodedPrompts.Concat(partialEncoded).ToList();
-            }
+
+            partialEncoded = encodedPrompts.Concat(partialEncoded).ToList();
 
             // Concatenate tokens
             using var catEncoded = partialEncoded.Concat(dim: 1);
 
             // Generate tokens
             float startTime = Time.realtimeSinceStartup;
-            var generated = await _text2Semantic.Generate(catEncoded, maxNewTokens);
+            var generated = await _text2Semantic.Generate(catEncoded, maxNewTokens, cancellationToken);
             float duration = Time.realtimeSinceStartup - startTime;
 
             // Extract codes (skip first row and prompt tokens)
-            int promptLen = catEncoded.shape[1];
+            int promptLen = catEncoded.shape[-1];
             int tokensGenerated = generated.shape[1] - promptLen;
 
             // Log performance
@@ -178,13 +159,12 @@ public class FishSpeech : IDisposable
             // Store generated codes and decoded tokens
             generatedCodes.Add(codes.DownloadToArray());
             globalEncoded.Add(generated); // Keep <im_end> token
-            segIdx++;
         }
 
         var segments = new List<float[]>();
 
         foreach (var genCode in generatedCodes)
-            segments.Add(await _vqManager.DecodeVqTokens(genCode));
+            segments.Add(await _vqManager.DecodeVqTokens(genCode, cancellationToken));
 
         foreach (var obj in globalEncoded.Union(encodedPrompts))
             obj.Dispose();
@@ -250,7 +230,7 @@ public class FishSpeech : IDisposable
         };
     }
 
-    private async Task LoadOrDownloadModels()
+    private async Awaitable LoadOrDownloadModels(CancellationToken cancellationToken)
     {
         string[] modelFiles = { 
            // "model.pth",
@@ -260,6 +240,8 @@ public class FishSpeech : IDisposable
 
         foreach (string file in modelFiles)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             string filePath = Path.Combine(_checkpointPath, file);
             if (File.Exists(filePath))
             {
@@ -272,14 +254,13 @@ public class FishSpeech : IDisposable
             const string repoId = "fishaudio/fish-speech-1.5";
 
             string url = $"https://huggingface.co/{repoId}/resolve/main/{file}";
-            using UnityWebRequest request = UnityWebRequest.Get(url);
+            using var request = UnityWebRequest.Get(url);
 
             await request.SendWebRequest();
 
             if (request.result == UnityWebRequest.Result.Success)
             {
-                Directory.CreateDirectory(_checkpointPath);
-                File.WriteAllBytes(filePath, request.downloadHandler.data);
+                await File.WriteAllBytesAsync(filePath, request.downloadHandler.data, cancellationToken);
                 Debug.Log($"File downloaded: {filePath}");
             }
             else

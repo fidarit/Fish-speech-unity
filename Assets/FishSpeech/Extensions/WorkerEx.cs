@@ -1,24 +1,24 @@
-using System.Threading.Tasks;
+using System.Threading;
 using Unity.InferenceEngine;
 using UnityEngine;
 
 public static class WorkerEx
 {
-    public static async Task<Tensor<T>> GetOutput<T>(this Worker worker, string name) where T : unmanaged
+    public static async Awaitable<Tensor<T>> GetOutput<T>(this Worker worker, string name) where T : unmanaged
     {
         using var output = worker.PeekOutput(name) as Tensor<T>;
 
         return await output.ReadbackAndCloneAsync();
     }
     
-    public static async Task<T[]> GetOutputAsArray<T>(this Worker worker, string name) where T : unmanaged
+    public static async Awaitable<T[]> GetOutputAsArray<T>(this Worker worker, string name) where T : unmanaged
     {
         using var clonedOutput = await worker.GetOutput<T>(name);
 
         return clonedOutput.DownloadToArray();
     }
     
-    public static async Task<T[][]> GetOutputAs2DArray<T>(this Worker worker, string name) where T : unmanaged
+    public static async Awaitable<T[][]> GetOutputAs2DArray<T>(this Worker worker, string name) where T : unmanaged
     {
         using var clonedOutput = await worker.GetOutput<T>(name);
 
@@ -44,23 +44,25 @@ public static class WorkerEx
         return result;
     }
 
-    public static async Task ScheduleAsync(this Worker worker, float desiredFrameRate = 60f)
+    public static async Awaitable ScheduleAsync(this Worker worker, CancellationToken cancellationToken, float desiredFrameRate = 60f)
     {
-#if UNITY_EDITOR
-        worker.Schedule();
-#else
+        if (worker.backendType != BackendType.CPU)
+        {
+            worker.Schedule();
+            return;
+        }
+
         var iterator = worker.ScheduleIterable();
 
-        var lastUpdateTime = Time.unscaledTime;
+        var lastUpdateTime = Time.realtimeSinceStartup;
         var maxDeltaTime = 1f / desiredFrameRate;
         while (iterator.MoveNext())
         {
-            if (Time.unscaledTime - lastUpdateTime < maxDeltaTime)
+            if (Time.realtimeSinceStartup - lastUpdateTime < maxDeltaTime)
                 continue;
-            
-            await Task.Yield();
-            lastUpdateTime = Time.unscaledTime;
+
+            await Awaitable.NextFrameAsync(cancellationToken);
+            lastUpdateTime = Time.realtimeSinceStartup;
         }
-#endif
     }
 }

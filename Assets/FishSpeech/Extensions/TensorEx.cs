@@ -5,7 +5,20 @@ using Unity.InferenceEngine;
 
 public static class TensorEx
 {
-    public static Tensor<T> Transform<T>(this Tensor<T> tensor, Func<FunctionalTensor, FunctionalTensor> func) where T : unmanaged
+    private static Tensor<T> GetSingleOutput<T>(Worker worker, Tensor<T> input, bool lessAllocation) where T : unmanaged
+    {
+        if (lessAllocation)
+        {
+            Tensor result = input;
+            worker.CopyOutput(0, ref result);
+
+            return input;
+        }
+        else
+            return worker.PeekOutput().ReadbackAndClone() as Tensor<T>;
+    }
+
+    public static Tensor<T> Transform<T>(this Tensor<T> tensor, Func<FunctionalTensor, FunctionalTensor> func, bool lessAllocation = false) where T : unmanaged
     {
         if (tensor == null)
             return null;
@@ -17,10 +30,10 @@ public static class TensorEx
         using var worker = new Worker(model, BackendType.CPU);
         worker.Schedule(tensor);
 
-        return worker.PeekOutput().ReadbackAndClone() as Tensor<T>;
+        return GetSingleOutput(worker, tensor, lessAllocation);
     }
-    
-    public static Tensor<T> Transform<T>(this Tensor<T> tensor, Tensor<T> arg, Func<FunctionalTensor, FunctionalTensor, FunctionalTensor> func) where T : unmanaged
+
+    public static Tensor<T> Transform<T>(this Tensor<T> tensor, Tensor<T> arg, Func<FunctionalTensor, FunctionalTensor, FunctionalTensor> func, bool lessAllocation = false) where T : unmanaged
     {
         if (tensor == null)
             return null;
@@ -33,7 +46,7 @@ public static class TensorEx
         using var worker = new Worker(model, BackendType.CPU);
         worker.Schedule(tensor, arg);
 
-        return worker.PeekOutput().ReadbackAndClone() as Tensor<T>;
+        return GetSingleOutput(worker, tensor, lessAllocation);
     }
 
 
@@ -95,24 +108,14 @@ public static class TensorEx
         tensor.Reshape(new TensorShape(indices));
     }
 
-    public static Tensor<T> SetRange<T>(this Tensor<T> tensor, Tensor<T> value, params Range[] ranges) where T : unmanaged
+    public static void SetRange<T>(this Tensor<T> tensor, Tensor<T> value, params Range[] ranges) where T : unmanaged
     {
-        return tensor.Transform(value, (cur, val) =>
+        tensor.Transform(value, (cur, val) =>
         {
             cur[ranges] = val;
 
             return cur;
-        });
-    }
-
-    public static Tensor<T> SetRange<T>(this Tensor<T> tensor, Tensor<T> value, Range range1, Index index2) where T : unmanaged
-    {
-        return tensor.Transform(value, (cur, val) =>
-        {
-            cur[range1, index2] = val;
-
-            return cur;
-        });
+        }, true);
     }
 
     public static Tensor<T> Concat<T>(this IReadOnlyList<Tensor<T>> tensors, int dim = 0) where T : unmanaged
