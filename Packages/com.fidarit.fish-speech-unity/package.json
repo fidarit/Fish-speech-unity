@@ -1,0 +1,20 @@
+{
+  "name": "com.fidarit.fish-speech-unity",
+  "version": "0.1.0",
+  "displayName": "Fish Speech",
+  "description": "Fish Speech: Unity package providing TTS functionality.\nBased on the Fish Audio model.",
+  "unity": "6000.0",
+  "license": "MIT",
+  "licensesUrl": "https://github.com/fidarit/Fish-speech-unity/blob/master/LICENSE.txt",
+  "documentationUrl": "https://github.com/fidarit/Fish-speech-unity/blob/master/README.md",
+  "changelogUrl": "https://github.com/fidarit/Fish-speech-unity/releases",
+  "author": {
+    "name": "Fidarit Mullayanov",
+    "url": "https://github.com/fidarit"
+  },
+  "dependencies": {
+    "com.unity.ai.inference": "2.3.0",
+    "com.unity.burst": "1.8.23",
+    "com.unity.mathematics": "1.3.2"
+  }
+} 
